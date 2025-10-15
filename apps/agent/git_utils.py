@@ -1,9 +1,10 @@
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
-from typing import Tuple
+from typing import Tuple, Dict, Any
 
 
 def _run(cmd: list[str], cwd: str) -> Tuple[int, str, str]:
@@ -61,6 +62,57 @@ def run_pytest_if_present(repo_root: str) -> dict:
         return {"ok": code == 0, "exit_code": code, "stdout": out, "stderr": err}
     except FileNotFoundError:
         # pytest not installed; accept as ok per spec
-        return {"ok": True, "skipped": True, "reason": "pytest not found"}
+        return {"ok": False, "skipped": True, "reason": "pytest not found"}
+
+
+def run_best_effort_tests(repo_root: str) -> Dict[str, Any]:
+    """Run pytest if tests/ exists; run npm test if package.json exists and npm present.
+    Does not raise; returns overall tests_passed boolean and per-runner details.
+    """
+    root = str(pathlib.Path(repo_root).expanduser().resolve())
+    details = []
+    executed_any = False
+    all_ok = True
+
+    # pytest
+    if (pathlib.Path(root) / "tests").exists():
+        executed_any = True
+        try:
+            code, out, err = _run(["pytest", "-q"], cwd=root)
+            ok = (code == 0)
+            all_ok = all_ok and ok
+            details.append({"runner": "pytest", "ok": ok, "exit_code": code, "stdout": out, "stderr": err})
+        except FileNotFoundError:
+            all_ok = False
+            details.append({"runner": "pytest", "ok": False, "skipped": True, "reason": "pytest not found"})
+
+    # npm test
+    if (pathlib.Path(root) / "package.json").exists():
+        if shutil.which("npm"):
+            executed_any = True
+            try:
+                code, out, err = _run(["npm", "test", "--silent"], cwd=root)
+                ok = (code == 0)
+                all_ok = all_ok and ok
+                details.append({"runner": "npm", "ok": ok, "exit_code": code, "stdout": out, "stderr": err})
+            except FileNotFoundError:
+                all_ok = False
+                details.append({"runner": "npm", "ok": False, "skipped": True, "reason": "npm not found"})
+        else:
+            all_ok = False
+            details.append({"runner": "npm", "ok": False, "skipped": True, "reason": "npm not found"})
+
+    if not executed_any:
+        # No applicable runners found ⇒ tests_passed = False per spec
+        all_ok = False
+
+    return {"tests_passed": all_ok, "details": details}
+
+
+def commit_all(local_path: str, message: str = "feat: one-click patch") -> dict:
+    root = str(pathlib.Path(local_path).expanduser().resolve())
+    _run(["git", "add", "-A"], cwd=root)
+    code, out, err = _run(["git", "commit", "-m", message], cwd=root)
+    return {"ok": code == 0, "stdout": out, "stderr": err}
 
 
