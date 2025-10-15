@@ -116,3 +116,32 @@ def commit_all(local_path: str, message: str = "feat: one-click patch") -> dict:
     return {"ok": code == 0, "stdout": out, "stderr": err}
 
 
+def revert_branch(repo_root: str, branch: str) -> Dict[str, Any]:
+    """Best-effort revert of a feature branch locally and remotely.
+    - checkout main (if fails, attempt to detach)
+    - delete local branch -D (ignore if missing)
+    - push delete to origin (ignore if remote missing)
+    Always returns a structured result; callers decide whether to treat as error.
+    """
+    root = str(pathlib.Path(repo_root).expanduser().resolve())
+    results: Dict[str, Any] = {"steps": []}
+    if not (pathlib.Path(root) / ".git").exists():
+        return {"ok": False, "error": "Not a Git repository"}
+
+    code, out, err = _run(["git", "checkout", "main"], cwd=root)
+    results["steps"].append({"step": "checkout_main", "ok": code == 0, "stdout": out, "stderr": err})
+    if code != 0:
+        # Try detach to allow deletion
+        code2, out2, err2 = _run(["git", "checkout", "--detach"], cwd=root)
+        results["steps"].append({"step": "detach", "ok": code2 == 0, "stdout": out2, "stderr": err2})
+
+    code, out, err = _run(["git", "branch", "-D", branch], cwd=root)
+    results["steps"].append({"step": "delete_local", "ok": code == 0, "stdout": out, "stderr": err})
+
+    code, out, err = _run(["git", "push", "origin", f":{branch}"], cwd=root)
+    results["steps"].append({"step": "delete_remote", "ok": code == 0, "stdout": out, "stderr": err})
+
+    results["ok"] = True
+    return results
+
+

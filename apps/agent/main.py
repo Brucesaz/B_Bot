@@ -207,7 +207,7 @@ def get_job(job_id: int):
 
 
 # One-click PR endpoint
-from git_utils import ensure_branch, apply_unified_diff, parse_github_slug, run_best_effort_tests, commit_all
+from git_utils import ensure_branch, apply_unified_diff, parse_github_slug, run_best_effort_tests, commit_all, revert_branch
 from utils_llm import propose_patch_with_llm
 import pathlib
 import os
@@ -281,3 +281,36 @@ def one_click_pr(payload: OneClickPrPayload):
     # gh pr create prints URL on stdout when ok
     pr_url = pr.get("stdout", "").strip()
     return {"ok": True, "tests_passed": ok_tests, "pr": pr_url, "branch": payload.branch}
+
+
+class RevertBranchPayload(BaseModel):
+    repo_root: str
+    branch: str
+
+
+@app.post("/api/git/revert_branch")
+def api_revert_branch(payload: RevertBranchPayload):
+    root = str(pathlib.Path(payload.repo_root).expanduser().resolve())
+    if not os.path.exists(root):
+        raise HTTPException(status_code=400, detail={"error": "repo_root does not exist"})
+    res = revert_branch(root, payload.branch)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res)
+    return {"ok": True, **res}
+
+
+@app.post("/api/tests/detect")
+def api_tests_detect(body: dict):
+    root = str(pathlib.Path(body.get("repo_root", "")).expanduser().resolve())
+    if not os.path.exists(root):
+        raise HTTPException(status_code=400, detail={"error": "repo_root does not exist"})
+    import shutil as _sh
+    has_pytest = os.path.exists(os.path.join(root, "tests"))
+    has_jest = os.path.exists(os.path.join(root, "package.json")) and bool(_sh.which("npm"))
+    # xcode heuristics
+    has_xcode = False
+    for entry in os.listdir(root):
+        if entry.endswith(".xcodeproj") or entry.endswith(".xcworkspace"):
+            has_xcode = True
+            break
+    return {"pytest": has_pytest, "jest": has_jest, "xcodebuild": has_xcode}
