@@ -106,7 +106,19 @@ def propose_patch(payload: ProposePatchPayload):
 
 @app.post("/api/tests/run")
 def tests_run(payload: RunTestsPayload):
-    return run_tests(payload.kind, payload.cwd)
+    res = run_tests(payload.kind, payload.cwd)
+    try:
+        # opportunistically log a job entry for visibility
+        job_id = job_store.create_job("tests.run", {"kind": payload.kind, "cwd": payload.cwd})
+        run_id = job_store.create_run(job_id)
+        job_store.append_event(run_id, "info", f"run {payload.kind}")
+        code = res.get("exit_code", 0 if res.get("ok") else 1)
+        job_store.append_event(run_id, "info", "completed", {"exit_code": code})
+        job_store.finish_run(run_id, "succeeded" if res.get("ok") else "failed")
+        job_store.update_job_status(job_id, "succeeded" if res.get("ok") else "failed")
+    except Exception:
+        pass
+    return res
 
 
 
@@ -206,6 +218,21 @@ def get_job(job_id: int):
     return job
 
 
+@app.get("/api/jobs")
+def list_jobs(limit: int = 50, kind: str | None = None):
+    try:
+        lim = max(1, min(200, int(limit)))
+    except Exception:
+        lim = 50
+    return job_store.list_jobs(limit=lim, kind=kind)
+
+
+@app.get("/api/runs/{run_id}/tail")
+def tail_run_events(run_id: int, limit: int = 200):
+    lim = max(1, min(500, int(limit)))
+    return job_store.tail_events(run_id, limit=lim)
+
+
 # One-click PR endpoint
 from git_utils import ensure_branch, apply_unified_diff, parse_github_slug, run_best_effort_tests, commit_all, revert_branch
 from utils_llm import propose_patch_with_llm
@@ -280,6 +307,18 @@ def one_click_pr(payload: OneClickPrPayload):
 
     # gh pr create prints URL on stdout when ok
     pr_url = pr.get("stdout", "").strip()
+    try:
+        job_id = job_store.create_job("pr.one_click", {"repo_root": root, "branch": payload.branch})
+        run_id = job_store.create_run(job_id)
+        job_store.append_event(run_id, "info", "apply diff")
+        job_store.append_event(run_id, "info", "tests", {"summary": test_summary})
+        job_store.append_event(run_id, "info", "commit")
+        job_store.append_event(run_id, "info", "push")
+        job_store.append_event(run_id, "info", "open_pr", {"url": pr_url})
+        job_store.finish_run(run_id, "succeeded")
+        job_store.update_job_status(job_id, "succeeded")
+    except Exception:
+        pass
     return {"ok": True, "tests_passed": ok_tests, "pr": pr_url, "branch": payload.branch}
 
 

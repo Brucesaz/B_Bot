@@ -7,6 +7,8 @@ export default function Console() {
   const [instruction, setInstruction] = useState('Create a README and open a PR')
   const [events, setEvents] = useState<EventMsg[]>([])
   const [testsOk, setTestsOk] = useState<boolean | null>(null)
+  const [jobsFilterKind, setJobsFilterKind] = useState<string>('')
+  const [jobsFilterStatus, setJobsFilterStatus] = useState<string>('All')
 
   useEffect(() => {
     const ws = new WebSocket('ws://localhost:3112/ws/events')
@@ -44,6 +46,8 @@ export default function Console() {
       <TestRunner onResult={(ok)=>setTestsOk(ok)} />
       <h2 style={{ marginTop: 24 }}>One-click PR</h2>
       <OneClickPR testsOk={!!testsOk} />
+      <h2 style={{ marginTop: 24 }}>Logs</h2>
+      <LogsPanel kind={jobsFilterKind} status={jobsFilterStatus} />
       <h2 style={{ marginTop: 24 }}>Events</h2>
       <ul style={{ paddingLeft: 16 }}>
         {events.map((ev, i) => (
@@ -231,6 +235,118 @@ function RevertBranch({ repoRoot, branch }: { repoRoot: string, branch: string }
 
   return (
     <button onClick={revert} disabled={busy} style={{ padding: '8px 12px' }}>Revert branch</button>
+  )
+}
+
+function LogsPanel({ kind, status }: { kind: string, status: string }) {
+  const [jobs, setJobs] = useState<any[]>([])
+  const [selectedJob, setSelectedJob] = useState<any | null>(null)
+  const [selectedRun, setSelectedRun] = useState<any | null>(null)
+  const [events, setEvents] = useState<any[]>([])
+
+  async function loadJobs() {
+    const qs = new URLSearchParams()
+    if (kind) qs.set('kind', kind)
+    qs.set('limit', '50')
+    const res = await fetch('http://localhost:3112/api/jobs?' + qs.toString())
+    const j = await res.json()
+    setJobs(Array.isArray(j) ? j : [])
+  }
+
+  useEffect(() => {
+    loadJobs()
+    const id = setInterval(loadJobs, 4000)
+    return () => clearInterval(id)
+  }, [kind])
+
+  useEffect(() => {
+    if (!selectedRun) return
+    let alive = true
+    async function tick() {
+      try {
+        const res = await fetch(`http://localhost:3112/api/runs/${selectedRun.id}/tail?limit=200`)
+        const j = await res.json()
+        if (alive) setEvents(j)
+      } catch {}
+    }
+    tick()
+    const id = setInterval(tick, 2000)
+    return () => { alive = false; clearInterval(id) }
+  }, [selectedRun?.id])
+
+  const filteredJobs = jobs.filter(j => status === 'All' || (status.toLowerCase() === j.status))
+
+  function copyTail() {
+    const text = events.slice().reverse().map((e: any) => `[${e.ts}] ${e.level} ${e.message}`).join('\n')
+    navigator.clipboard.writeText(text)
+  }
+
+  return (
+    <div style={{ display: 'grid', gap: 8 }}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <label>Kind</label>
+        <input value={kind} onChange={e=>{/* controlled at parent if needed */}} placeholder="" style={{ padding: 6 }} readOnly />
+        <label>Status</label>
+        <select value={status} onChange={e=>{/* controlled at parent if needed */}} style={{ padding: 6 }} readOnly>
+          <option>All</option>
+          <option>pending</option>
+          <option>running</option>
+          <option>succeeded</option>
+          <option>failed</option>
+        </select>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+        <div>
+          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+            <thead>
+              <tr>
+                <th style={{ textAlign: 'left', borderBottom: '1px solid #ddd' }}>ID</th>
+                <th style={{ textAlign: 'left', borderBottom: '1px solid #ddd' }}>Kind</th>
+                <th style={{ textAlign: 'left', borderBottom: '1px solid #ddd' }}>Status</th>
+                <th style={{ textAlign: 'left', borderBottom: '1px solid #ddd' }}>Updated</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredJobs.map((j:any)=> (
+                <tr key={j.id} style={{ cursor: 'pointer' }} onClick={async ()=>{
+                  const r = await fetch(`http://localhost:3112/api/jobs/${j.id}`)
+                  const jd = await r.json()
+                  setSelectedJob(jd)
+                  setSelectedRun(jd.runs[0] || null)
+                }}>
+                  <td>#{j.id}</td>
+                  <td>{j.kind}</td>
+                  <td>{j.status}</td>
+                  <td>{j.updated_at}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div>
+          {selectedJob && (
+            <div style={{ display: 'grid', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {selectedJob.runs.map((r:any)=> (
+                  <button key={r.id} onClick={()=>setSelectedRun(r)} style={{ padding: '6px 10px' }}>Run #{r.id}</button>
+                ))}
+              </div>
+              {selectedRun && (
+                <div style={{ display: 'grid', gap: 6 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <h3 style={{ margin: 0 }}>Run #{selectedRun.id} — {selectedRun.status}</h3>
+                    <button onClick={copyTail} style={{ padding: '6px 10px' }}>Copy last 200</button>
+                  </div>
+                  <pre style={{ background: '#f6f6f6', padding: 8, maxHeight: 280, overflow: 'auto', whiteSpace: 'pre-wrap' }}>
+                    {events.slice().reverse().map((e:any, i:number)=>`[${e.ts}] ${e.level} ${e.message}`).join('\n')}
+                  </pre>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
   )
 }
 

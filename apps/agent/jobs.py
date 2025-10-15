@@ -194,6 +194,51 @@ class JobStore:
             job["runs"] = runs
             return job
 
+    # Queries for listing
+    def list_jobs(self, limit: int = 50, kind: Optional[str] = None) -> list[Dict[str, Any]]:
+        with self._conn() as conn:
+            if kind:
+                cur = conn.execute(
+                    "SELECT id, kind, status, created_at, updated_at FROM jobs WHERE kind = ? ORDER BY updated_at DESC LIMIT ?",
+                    (kind, limit),
+                )
+            else:
+                cur = conn.execute(
+                    "SELECT id, kind, status, created_at, updated_at FROM jobs ORDER BY updated_at DESC LIMIT ?",
+                    (limit,),
+                )
+            rows = cur.fetchall()
+            return [
+                {
+                    "id": r[0],
+                    "kind": r[1],
+                    "status": r[2],
+                    "created_at": r[3],
+                    "updated_at": r[4],
+                }
+                for r in rows
+            ]
+
+    def tail_events(self, run_id: int, limit: int = 200) -> list[Dict[str, Any]]:
+        import json as _json
+
+        with self._conn() as conn:
+            cur = conn.execute(
+                "SELECT ts, level, message, data_json FROM events WHERE run_id = ? ORDER BY id DESC LIMIT ?",
+                (run_id, limit),
+            )
+            rows = cur.fetchall()
+            return [
+                {
+                    "ts": r[0],
+                    "level": r[1],
+                    "message": r[2],
+                    # include data for richer logs (UI may ignore)
+                    "data": _json.loads(r[3]) if r[3] else None,
+                }
+                for r in rows
+            ]
+
 
 # Singleton accessor for app usage
 _singleton: Optional[JobStore] = None
