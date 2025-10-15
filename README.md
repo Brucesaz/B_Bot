@@ -76,3 +76,8 @@ If `launchctl` isn't available (non-macOS), the call will return an error.
 
 ## Bridge note
 Initial sync.
+
+## How to run
+
+Agent: cd apps/agent && ./.venv/bin/python -m uvicorn main:app --port 3112
+Web:   cd apps/web && npm run dev -- --port 3111
