@@ -42,6 +42,8 @@ export default function Console() {
       <PatchProposer />
       <h2 style={{ marginTop: 24 }}>Test Runner</h2>
       <TestRunner onResult={(ok)=>setTestsOk(ok)} />
+      <h2 style={{ marginTop: 24 }}>One-click PR</h2>
+      <OneClickPR testsOk={!!testsOk} />
       <h2 style={{ marginTop: 24 }}>Events</h2>
       <ul style={{ paddingLeft: 16 }}>
         {events.map((ev, i) => (
@@ -109,6 +111,126 @@ function CursorControls() {
         <pre style={{ background: '#f6f6f6', padding: 8, whiteSpace: 'pre-wrap' }}>{JSON.stringify(result, null, 2)}</pre>
       )}
     </div>
+  )
+}
+
+function OneClickPR({ testsOk }: { testsOk: boolean }) {
+  const [repoRoot, setRepoRoot] = useState('~/code/B_Bot')
+  const [branch, setBranch] = useState('feat/one-click')
+  const [instruction, setInstruction] = useState('Small README improvement')
+  const [diff, setDiff] = useState('')
+  const [out, setOut] = useState<any>(null)
+  const [running, setRunning] = useState(false)
+  const [showPreview, setShowPreview] = useState(false)
+  const [detected, setDetected] = useState<{pytest:boolean;jest:boolean;xcodebuild:boolean}|null>(null)
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch('http://localhost:3112/api/tests/detect', {
+          method: 'POST', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ repo_root: repoRoot })
+        })
+        const json = await res.json()
+        setDetected(json)
+      } catch {}
+    })()
+  }, [])
+
+  async function openDraft() {
+    setRunning(true)
+    setOut(null)
+    try {
+      const res = await fetch('http://localhost:3112/api/pr/one_click', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repo_root: repoRoot, branch, instruction, diff: diff || undefined })
+      })
+      const json = await res.json()
+      setOut(json)
+    } catch (e: any) {
+      setOut({ ok: false, error: String(e) })
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  const demo = [
+    'diff --git a/README.md b/README.md',
+    'index e69de29..0000000 100644',
+    '--- a/README.md',
+    '+++ b/README.md',
+    '@@ -0,0 +1,2 @@',
+    '+# B_Bot',
+    '+One-click PR demo.',
+    ''
+  ].join('\n')
+
+  return (
+    <div style={{ display: 'grid', gap: 8, maxWidth: 720 }}>
+      <input value={repoRoot} onChange={e=>setRepoRoot(e.target.value)} placeholder="~/code/B_Bot" style={{ padding: 8 }} />
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <input value={branch} onChange={e=>setBranch(e.target.value)} placeholder="branch" style={{ padding: 8, flex: 1, minWidth: 200 }} />
+        <input value={instruction} onChange={e=>setInstruction(e.target.value)} placeholder="instruction (optional if diff provided)" style={{ padding: 8, flex: 2, minWidth: 260 }} />
+      </div>
+      <textarea value={diff} onChange={e=>setDiff(e.target.value)} rows={6} placeholder="Optional unified diff (git apply). Leave empty to auto-generate."
+        style={{ padding: 8, fontFamily: 'ui-monospace' }} />
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button onClick={()=>setDiff(demo)} style={{ padding: '8px 12px' }}>Load demo diff</button>
+        <button onClick={()=>setShowPreview(true)} disabled={!diff} style={{ padding: '8px 12px' }}>Preview diff</button>
+        <button onClick={()=>setDiff('')} style={{ padding: '8px 12px' }}>Discard</button>
+        <button onClick={openDraft} disabled={!testsOk || running} style={{ padding: '8px 12px' }}>
+          {running ? 'Opening…' : 'Open Draft PR'}
+        </button>
+        <RevertBranch repoRoot={repoRoot} branch={branch} />
+        <span style={{ fontSize: 12, color: '#666', alignSelf: 'center' }}>
+          {testsOk ? 'Tests passed — PR enabled' : 'Run tests and pass to enable PR'}
+        </span>
+      </div>
+      {out && (
+        <pre style={{ background: '#f6f6f6', padding: 8, whiteSpace: 'pre-wrap' }}>{JSON.stringify(out, null, 2)}</pre>
+      )}
+      {showPreview && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)' }} onClick={()=>setShowPreview(false)}>
+          <div style={{ background: '#fff', padding: 16, borderRadius: 8, maxWidth: 800, margin: '10vh auto', boxShadow: '0 10px 30px rgba(0,0,0,0.2)' }} onClick={e=>e.stopPropagation()}>
+            <h3 style={{ marginTop: 0 }}>Diff preview</h3>
+            <pre style={{ background: '#f6f6f6', padding: 12, maxHeight: '60vh', overflow: 'auto', whiteSpace: 'pre-wrap', fontFamily: 'ui-monospace' }}>{diff}</pre>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button onClick={()=>setShowPreview(false)} style={{ padding: '8px 12px' }}>Close</button>
+              <button onClick={openDraft} disabled={!testsOk || running} style={{ padding: '8px 12px' }}>{running ? 'Opening…' : 'Apply & Open Draft PR'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function RevertBranch({ repoRoot, branch }: { repoRoot: string, branch: string }) {
+  const [res, setRes] = useState<any>(null)
+  const [busy, setBusy] = useState(false)
+
+  async function revert() {
+    setBusy(true)
+    setRes(null)
+    try {
+      const r = await fetch('http://localhost:3112/api/git/revert_branch', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ repo_root: repoRoot, branch })
+      })
+      const j = await r.json()
+      setRes(j)
+      alert(j.ok ? 'Branch reverted' : 'Revert failed')
+    } catch (e: any) {
+      setRes({ ok: false, error: String(e) })
+      alert('Revert error: ' + String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <button onClick={revert} disabled={busy} style={{ padding: '8px 12px' }}>Revert branch</button>
   )
 }
 
