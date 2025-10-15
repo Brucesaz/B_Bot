@@ -15,7 +15,7 @@ class JobStore:
 
     Schema:
       - jobs(id PK, kind, payload_json, status, created_at, updated_at)
-      - runs(id PK, job_id FK, status, started_at, finished_at)
+      - runs(id PK, job_id FK, status, started_at, ended_at)
       - events(id PK, run_id FK, ts, level, message, data_json)
     """
 
@@ -47,10 +47,17 @@ class JobStore:
                     job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
                     status TEXT NOT NULL DEFAULT 'running',
                     started_at TEXT NOT NULL,
-                    finished_at TEXT
+                    ended_at TEXT
                 );
                 """
             )
+            # Backward-compat: if an older schema had `finished_at`, ensure `ended_at` exists
+            try:
+                cols = [r[1] for r in conn.execute("PRAGMA table_info(runs)").fetchall()]
+                if "ended_at" not in cols:
+                    conn.execute("ALTER TABLE runs ADD COLUMN ended_at TEXT")
+            except Exception:
+                pass
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS events (
@@ -107,10 +114,17 @@ class JobStore:
     def finish_run(self, run_id: int, status: str) -> None:
         now = _utc_now_iso()
         with self._conn() as conn:
-            conn.execute(
-                "UPDATE runs SET status = ?, finished_at = ? WHERE id = ?",
-                (status, now, run_id),
-            )
+            try:
+                conn.execute(
+                    "UPDATE runs SET status = ?, ended_at = ? WHERE id = ?",
+                    (status, now, run_id),
+                )
+            except sqlite3.OperationalError:
+                # very old schema fallback
+                conn.execute(
+                    "UPDATE runs SET status = ?, finished_at = ? WHERE id = ?",
+                    (status, now, run_id),
+                )
 
     def append_event(self, run_id: int, level: str, message: str, data_dict: Optional[Dict[str, Any]] = None) -> int:
         import json as _json
@@ -147,11 +161,11 @@ class JobStore:
 
             # runs
             rcur = conn.execute(
-                "SELECT id, status, started_at, finished_at FROM runs WHERE job_id = ? ORDER BY id DESC",
+                "SELECT id, status, started_at, COALESCE(ended_at, finished_at) FROM runs WHERE job_id = ? ORDER BY id DESC",
                 (job_id,),
             )
             runs = []
-            for rid, rstatus, started_at, finished_at in rcur.fetchall():
+            for rid, rstatus, started_at, ended_at in rcur.fetchall():
                 # last 50 events per acceptance
                 ecur = conn.execute(
                     "SELECT id, ts, level, message, data_json FROM events WHERE run_id = ? ORDER BY id DESC LIMIT 50",
@@ -173,7 +187,7 @@ class JobStore:
                         "id": rid,
                         "status": rstatus,
                         "started_at": started_at,
-                        "finished_at": finished_at,
+                        "ended_at": ended_at,
                         "events": events,
                     }
                 )
@@ -195,5 +209,8 @@ def get_job_store(base_dir: Optional[str] = None) -> JobStore:
         db_path = os.path.join(base_dir, "jobs.sqlite")
         _singleton = JobStore(db_path)
     return _singleton
+
+# Module-level singleton for convenient import
+STORE = get_job_store()
 
 
