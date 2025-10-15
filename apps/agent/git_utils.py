@@ -131,9 +131,12 @@ def revert_branch(repo_root: str, branch: str) -> Dict[str, Any]:
     code, out, err = _run(["git", "checkout", "main"], cwd=root)
     results["steps"].append({"step": "checkout_main", "ok": code == 0, "stdout": out, "stderr": err})
     if code != 0:
-        # Try detach to allow deletion
-        code2, out2, err2 = _run(["git", "checkout", "--detach"], cwd=root)
-        results["steps"].append({"step": "detach", "ok": code2 == 0, "stdout": out2, "stderr": err2})
+        # Try checkout previous branch, then detach
+        code2, out2, err2 = _run(["git", "checkout", "-"], cwd=root)
+        results["steps"].append({"step": "checkout_prev", "ok": code2 == 0, "stdout": out2, "stderr": err2})
+        if code2 != 0:
+            code3, out3, err3 = _run(["git", "checkout", "--detach"], cwd=root)
+            results["steps"].append({"step": "detach", "ok": code3 == 0, "stdout": out3, "stderr": err3})
 
     code, out, err = _run(["git", "branch", "-D", branch], cwd=root)
     results["steps"].append({"step": "delete_local", "ok": code == 0, "stdout": out, "stderr": err})

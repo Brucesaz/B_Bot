@@ -200,6 +200,7 @@ function OneClickPR({ testsOk }: { testsOk: boolean }) {
             <h3 style={{ marginTop: 0 }}>Diff preview</h3>
             <pre style={{ background: '#f6f6f6', padding: 12, maxHeight: '60vh', overflow: 'auto', whiteSpace: 'pre-wrap', fontFamily: 'ui-monospace' }}>{diff}</pre>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button onClick={()=>{ navigator.clipboard.writeText(diff) }} style={{ padding: '8px 12px', marginRight: 'auto' }}>Copy</button>
               <button onClick={()=>setShowPreview(false)} style={{ padding: '8px 12px' }}>Close</button>
               <button onClick={openDraft} disabled={!testsOk || running} style={{ padding: '8px 12px' }}>{running ? 'Opening…' : 'Apply & Open Draft PR'}</button>
             </div>

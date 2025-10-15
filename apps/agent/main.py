@@ -344,8 +344,18 @@ def api_tests_detect(body: dict):
     if not os.path.exists(root):
         raise HTTPException(status_code=400, detail={"error": "repo_root does not exist"})
     import shutil as _sh
-    has_pytest = os.path.exists(os.path.join(root, "tests"))
-    has_jest = os.path.exists(os.path.join(root, "package.json")) and bool(_sh.which("npm"))
+    has_pytest = os.path.exists(os.path.join(root, "tests")) or os.path.exists(os.path.join(root, "pyproject.toml"))
+    # jest if package.json contains a test script
+    has_jest = False
+    pkg_path = os.path.join(root, "package.json")
+    if os.path.exists(pkg_path):
+        try:
+            import json as _json
+            pkg = _json.loads(open(pkg_path, "r", encoding="utf-8").read())
+            scripts = (pkg.get("scripts") or {}) if isinstance(pkg, dict) else {}
+            has_jest = bool(scripts.get("test"))
+        except Exception:
+            has_jest = True  # conservative
     # xcode heuristics
     has_xcode = False
     for entry in os.listdir(root):
