@@ -73,3 +73,6 @@ In the web console, use **Deploy on this Mac** to:
 - Load them with `launchctl`
 
 If `launchctl` isn't available (non-macOS), the call will return an error.
+
+## Bridge note
+Initial sync.
