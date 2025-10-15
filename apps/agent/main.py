@@ -189,6 +189,7 @@ def health():
 
 # Jobs API: SQLite-backed persistence
 from jobs import get_job_store, STORE
+from scheduler import scheduler_loop, compute_next
 
 
 class JobCreate(BaseModel):
@@ -320,6 +321,50 @@ def one_click_pr(payload: OneClickPrPayload):
     except Exception:
         pass
     return {"ok": True, "tests_passed": ok_tests, "pr": pr_url, "branch": payload.branch}
+
+
+# Scheduler API
+class ScheduleCreate(BaseModel):
+    name: str
+    kind: str
+    payload: dict[str, Any]
+    rule: str
+
+
+@app.post("/api/schedule")
+def create_schedule(payload: ScheduleCreate):
+    sched_id = job_store.create_schedule(payload.name, payload.kind, payload.payload, payload.rule)
+    # set next_run_at immediately
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    try:
+        nxt = compute_next(now, payload.rule, None)
+        nxt_iso = nxt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    except Exception:
+        nxt_iso = None
+    job_store.update_schedule_times(sched_id, last_run_at=None, next_run_at=nxt_iso)
+    return {"schedule_id": sched_id}
+
+
+@app.get("/api/schedule")
+def list_schedule():
+    return job_store.list_schedules()
+
+
+class ScheduleEnable(BaseModel):
+    enabled: bool
+
+
+@app.post("/api/schedule/{sched_id}/enable")
+def enable_schedule(sched_id: str, payload: ScheduleEnable):
+    job_store.set_schedule_enabled(sched_id, bool(payload.enabled))
+    return {"ok": True}
+
+
+@app.on_event("startup")
+async def _startup_scheduler():
+    import asyncio
+    asyncio.create_task(scheduler_loop())
 
 
 class RevertBranchPayload(BaseModel):

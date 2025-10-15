@@ -70,6 +70,22 @@ class JobStore:
                 );
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schedules (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    rule TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    last_run_at TEXT,
+                    next_run_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
 
     @contextmanager
     def _conn(self):
@@ -236,6 +252,91 @@ class JobStore:
                     # include data for richer logs (UI may ignore)
                     "data": _json.loads(r[3]) if r[3] else None,
                 }
+                for r in rows
+            ]
+
+    # Schedules API
+    def create_schedule(self, name: str, kind: str, payload_dict: Dict[str, Any], rule: str) -> str:
+        import json as _json
+        sched_id = "sch_" + os.urandom(8).hex()
+        now = _utc_now_iso()
+        payload_json = _json.dumps(payload_dict, separators=(",", ":"))
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO schedules(id, name, kind, payload_json, rule, enabled, last_run_at, next_run_at, created_at, updated_at) VALUES(?,?,?,?,?,1,NULL,NULL,?,?)",
+                (sched_id, name, kind, payload_json, rule, now, now),
+            )
+        return sched_id
+
+    def list_schedules(self) -> list[Dict[str, Any]]:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "SELECT id, name, kind, rule, enabled, next_run_at, last_run_at, created_at, updated_at FROM schedules ORDER BY updated_at DESC"
+            )
+            rows = cur.fetchall()
+            return [
+                {
+                    "id": r[0],
+                    "name": r[1],
+                    "kind": r[2],
+                    "rule": r[3],
+                    "enabled": bool(r[4]),
+                    "next_run_at": r[5],
+                    "last_run_at": r[6],
+                    "created_at": r[7],
+                    "updated_at": r[8],
+                }
+                for r in rows
+            ]
+
+    def get_schedule(self, sched_id: str) -> Optional[Dict[str, Any]]:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "SELECT id, name, kind, payload_json, rule, enabled, last_run_at, next_run_at, created_at, updated_at FROM schedules WHERE id = ?",
+                (sched_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            import json as _json
+            return {
+                "id": row[0],
+                "name": row[1],
+                "kind": row[2],
+                "payload": _json.loads(row[3]) if row[3] else {},
+                "rule": row[4],
+                "enabled": bool(row[5]),
+                "last_run_at": row[6],
+                "next_run_at": row[7],
+                "created_at": row[8],
+                "updated_at": row[9],
+            }
+
+    def set_schedule_enabled(self, sched_id: str, enabled: bool) -> None:
+        now = _utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE schedules SET enabled = ?, updated_at = ? WHERE id = ?",
+                (1 if enabled else 0, now, sched_id),
+            )
+
+    def update_schedule_times(self, sched_id: str, last_run_at: Optional[str], next_run_at: Optional[str]) -> None:
+        now = _utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE schedules SET last_run_at = ?, next_run_at = ?, updated_at = ? WHERE id = ?",
+                (last_run_at, next_run_at, now, sched_id),
+            )
+
+    def get_due_schedules(self, now_iso: str, limit: int = 20) -> list[Dict[str, Any]]:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "SELECT id, name, kind, rule FROM schedules WHERE enabled = 1 AND (next_run_at IS NULL OR next_run_at <= ?) ORDER BY COALESCE(next_run_at, created_at) ASC LIMIT ?",
+                (now_iso, limit),
+            )
+            rows = cur.fetchall()
+            return [
+                {"id": r[0], "name": r[1], "kind": r[2], "rule": r[3]}
                 for r in rows
             ]
 

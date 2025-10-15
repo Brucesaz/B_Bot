@@ -46,6 +46,8 @@ export default function Console() {
       <TestRunner onResult={(ok)=>setTestsOk(ok)} />
       <h2 style={{ marginTop: 24 }}>One-click PR</h2>
       <OneClickPR testsOk={!!testsOk} />
+      <h2 style={{ marginTop: 24 }}>Scheduler</h2>
+      <SchedulerPanel />
       <h2 style={{ marginTop: 24 }}>Logs</h2>
       <LogsPanel kind={jobsFilterKind} status={jobsFilterStatus} />
       <h2 style={{ marginTop: 24 }}>Events</h2>
@@ -347,6 +349,87 @@ function LogsPanel({ kind, status }: { kind: string, status: string }) {
           )}
         </div>
       </div>
+    </div>
+  )
+}
+
+function SchedulerPanel() {
+  const [name, setName] = useState('Smoke 1m')
+  const [kind, setKind] = useState('smoke')
+  const [payload, setPayload] = useState('{"note":"hello"}')
+  const [rule, setRule] = useState('every@1min')
+  const [schedules, setSchedules] = useState<any[]>([])
+
+  async function create() {
+    let payloadJson: any = {}
+    try { payloadJson = JSON.parse(payload) } catch { alert('Invalid JSON payload'); return }
+    const r = await fetch('http://localhost:3112/api/schedule', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ name, kind, payload: payloadJson, rule })
+    })
+    const j = await r.json()
+    alert('Created: ' + (j.schedule_id || 'error'))
+    load()
+  }
+
+  async function load() {
+    const r = await fetch('http://localhost:3112/api/schedule')
+    const j = await r.json()
+    setSchedules(Array.isArray(j) ? j : [])
+  }
+
+  async function toggle(id: string, enabled: boolean) {
+    await fetch(`http://localhost:3112/api/schedule/${id}/enable`, {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ enabled })
+    })
+    load()
+  }
+
+  useEffect(() => { load() }, [])
+
+  return (
+    <div style={{ display: 'grid', gap: 8, maxWidth: 720 }}>
+      <div style={{ display: 'grid', gap: 6 }}>
+        <input value={name} onChange={e=>setName(e.target.value)} placeholder="name" style={{ padding: 8 }} />
+        <input value={kind} onChange={e=>setKind(e.target.value)} placeholder="kind" style={{ padding: 8 }} />
+        <textarea value={payload} onChange={e=>setPayload(e.target.value)} placeholder="payload JSON" rows={4} style={{ padding: 8, fontFamily: 'ui-monospace' }} />
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <select value={rule} onChange={e=>setRule(e.target.value)} style={{ padding: 8 }}>
+            <option value="every@1min">every@1min</option>
+            <option value="daily@09:00">daily@09:00</option>
+            <option value="weekly@Mon@09:00">weekly@Mon@09:00</option>
+          </select>
+          <input value={rule} onChange={e=>setRule(e.target.value)} style={{ padding: 8, flex: 1 }} />
+        </div>
+        <button onClick={create} style={{ padding: '8px 12px', width: 160 }}>Create schedule</button>
+      </div>
+      <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 8 }}>
+        <thead>
+          <tr>
+            <th style={{ textAlign: 'left', borderBottom: '1px solid #ddd' }}>Name</th>
+            <th style={{ textAlign: 'left', borderBottom: '1px solid #ddd' }}>Kind</th>
+            <th style={{ textAlign: 'left', borderBottom: '1px solid #ddd' }}>Rule</th>
+            <th style={{ textAlign: 'left', borderBottom: '1px solid #ddd' }}>Enabled</th>
+            <th style={{ textAlign: 'left', borderBottom: '1px solid #ddd' }}>Next</th>
+            <th style={{ textAlign: 'left', borderBottom: '1px solid #ddd' }}>Last</th>
+          </tr>
+        </thead>
+        <tbody>
+          {schedules.map((s:any)=> (
+            <tr key={s.id}>
+              <td>{s.name}</td>
+              <td>{s.kind}</td>
+              <td>{s.rule}</td>
+              <td>
+                <input type="checkbox" checked={!!s.enabled} onChange={e=>toggle(s.id, e.target.checked)} />
+              </td>
+              <td>{s.next_run_at || '-'}</td>
+              <td>{s.last_run_at || '-'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   )
 }
