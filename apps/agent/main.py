@@ -176,7 +176,7 @@ def health():
 
 
 # Jobs API: SQLite-backed persistence
-from jobs import get_job_store
+from jobs import get_job_store, STORE
 
 
 class JobCreate(BaseModel):
@@ -190,6 +190,11 @@ job_store = get_job_store()
 @app.post("/api/jobs")
 def create_job(payload: JobCreate):
     job_id = job_store.create_job(payload.kind, payload.payload)
+    # Create a run, append info event, finish run succeeded
+    run_id = job_store.create_run(job_id)
+    job_store.append_event(run_id, level="info", message="job created", data_dict={"payload": payload.payload})
+    job_store.finish_run(run_id, status="succeeded")
+    job_store.update_job_status(job_id, status="succeeded")
     return {"job_id": job_id}
 
 
