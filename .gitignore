@@ -1,0 +1,17 @@
+
+# macOS
+.DS_Store
+.Trash/
+Library/
+
+# Node/Python
+node_modules/
+**/__pycache__/
+*.pyc
+
+# Agent data
+apps/agent/data/*.sqlite
+apps/agent/data/*.db
+
+# Embedded repos (ignore these folders if present)
+3rockglobal-ai-upscaler/

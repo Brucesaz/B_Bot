@@ -1,0 +1,199 @@
+import os
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+class JobStore:
+    """Lightweight SQLite persistence for jobs, runs and events.
+
+    Schema:
+      - jobs(id PK, kind, payload_json, status, created_at, updated_at)
+      - runs(id PK, job_id FK, status, started_at, finished_at)
+      - events(id PK, run_id FK, ts, level, message, data_json)
+    """
+
+    def __init__(self, db_path: str) -> None:
+        self.db_path = db_path
+        self._lock = threading.RLock()
+        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        self._init_db()
+
+    def _init_db(self) -> None:
+        with self._conn() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    kind TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                    status TEXT NOT NULL DEFAULT 'running',
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                    ts TEXT NOT NULL,
+                    level TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    data_json TEXT
+                );
+                """
+            )
+
+    @contextmanager
+    def _conn(self):
+        with self._lock:
+            conn = sqlite3.connect(self.db_path)
+            try:
+                yield conn
+                conn.commit()
+            finally:
+                conn.close()
+
+    # API
+    def create_job(self, kind: str, payload_dict: Dict[str, Any]) -> int:
+        import json as _json
+
+        now = _utc_now_iso()
+        payload_json = _json.dumps(payload_dict, separators=(",", ":"))
+        with self._conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO jobs(kind, payload_json, status, created_at, updated_at) VALUES(?,?,?,?,?)",
+                (kind, payload_json, "pending", now, now),
+            )
+            return int(cur.lastrowid)
+
+    def update_job_status(self, job_id: int, status: str) -> None:
+        now = _utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?",
+                (status, now, job_id),
+            )
+
+    def create_run(self, job_id: int) -> int:
+        now = _utc_now_iso()
+        with self._conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO runs(job_id, status, started_at) VALUES(?,?,?)",
+                (job_id, "running", now),
+            )
+            return int(cur.lastrowid)
+
+    def finish_run(self, run_id: int, status: str) -> None:
+        now = _utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE runs SET status = ?, finished_at = ? WHERE id = ?",
+                (status, now, run_id),
+            )
+
+    def append_event(self, run_id: int, level: str, message: str, data_dict: Optional[Dict[str, Any]] = None) -> int:
+        import json as _json
+
+        ts = _utc_now_iso()
+        data_json = _json.dumps(data_dict, separators=(",", ":")) if data_dict else None
+        with self._conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO events(run_id, ts, level, message, data_json) VALUES(?,?,?,?,?)",
+                (run_id, ts, level, message, data_json),
+            )
+            return int(cur.lastrowid)
+
+    def get_job(self, job_id: int) -> Dict[str, Any]:
+        import json as _json
+
+        with self._conn() as conn:
+            cur = conn.execute(
+                "SELECT id, kind, payload_json, status, created_at, updated_at FROM jobs WHERE id = ?",
+                (job_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return {}
+            job = {
+                "id": row[0],
+                "kind": row[1],
+                "payload": _json.loads(row[2]) if row[2] else None,
+                "status": row[3],
+                "created_at": row[4],
+                "updated_at": row[5],
+                "runs": [],
+            }
+
+            # runs
+            rcur = conn.execute(
+                "SELECT id, status, started_at, finished_at FROM runs WHERE job_id = ? ORDER BY id DESC",
+                (job_id,),
+            )
+            runs = []
+            for rid, rstatus, started_at, finished_at in rcur.fetchall():
+                # last 50 events per acceptance
+                ecur = conn.execute(
+                    "SELECT id, ts, level, message, data_json FROM events WHERE run_id = ? ORDER BY id DESC LIMIT 50",
+                    (rid,),
+                )
+                events = []
+                for eid, ts, level, message, data_json in ecur.fetchall():
+                    events.append(
+                        {
+                            "id": eid,
+                            "ts": ts,
+                            "level": level,
+                            "message": message,
+                            "data": _json.loads(data_json) if data_json else None,
+                        }
+                    )
+                runs.append(
+                    {
+                        "id": rid,
+                        "status": rstatus,
+                        "started_at": started_at,
+                        "finished_at": finished_at,
+                        "events": events,
+                    }
+                )
+            job["runs"] = runs
+            return job
+
+
+# Singleton accessor for app usage
+_singleton: Optional[JobStore] = None
+
+
+def get_job_store(base_dir: Optional[str] = None) -> JobStore:
+    global _singleton
+    if _singleton is None:
+        # default location inside apps/agent/data/jobs.sqlite relative to this file
+        if base_dir is None:
+            here = os.path.dirname(__file__)
+            base_dir = os.path.join(here, "data")
+        db_path = os.path.join(base_dir, "jobs.sqlite")
+        _singleton = JobStore(db_path)
+    return _singleton
+
+

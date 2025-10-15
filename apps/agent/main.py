@@ -1,0 +1,266 @@
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, BackgroundTasks, Query
+from fastapi import HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+import asyncio, json, os, pathlib
+from typing import Any
+
+app = FastAPI(title="Dev Bridge Agent")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+class TaskCreate(BaseModel):
+    instruction: str
+    repo: str | None = None
+    branch: str | None = None
+
+# naive in-memory broker
+subscribers: set[WebSocket] = set()
+
+@app.post("/api/tasks")
+async def create_task(payload: TaskCreate, background_tasks: BackgroundTasks):
+    task_id = "tsk_" + os.urandom(4).hex()
+    event = {"type": "task.created", "id": task_id, "instruction": payload.instruction}
+    await _broadcast(event)
+    # Plan & run in background
+    background_tasks.add_task(_run_task, task_id, payload.dict())
+    return {"id": task_id}
+
+@app.websocket("/ws/events")
+async def ws_events(ws: WebSocket):
+    await ws.accept()
+    subscribers.add(ws)
+    try:
+        while True:
+            await ws.receive_text()  # keepalive (client can ignore)
+    except WebSocketDisconnect:
+        subscribers.discard(ws)
+
+async def _broadcast(event: dict):
+    dead = []
+    for ws in list(subscribers):
+        try:
+            await ws.send_text(json.dumps(event))
+        except Exception:
+            dead.append(ws)
+    for d in dead:
+        subscribers.discard(d)
+
+async def _run_task(task_id: str, payload: dict):
+    # Fake planner/executor loop for MVP
+    steps = [
+        {"type": "plan", "msg": "Planning approach..."},
+        {"type": "context", "msg": "Gathering repo context..."},
+        {"type": "act", "msg": "Generating patch (demo) ..."},
+        {"type": "deliver", "msg": "Ready to open PR (stub)."},
+    ]
+    for i, s in enumerate(steps, 1):
+        await asyncio.sleep(0.25)
+        await _broadcast({"type": "task.event", "id": task_id, "step": i, **s})
+
+    await _broadcast({"type": "task.complete", "id": task_id})
+
+
+from fastapi import Body
+from typing import Optional
+from adapters_cursor import open_path, apply_unified_diff
+
+class ApplyPatchPayload(BaseModel):
+    repo_root: str
+    patch: str
+
+@app.post("/api/cursor/open")
+def cursor_open(path: str = Query(..., description="File or folder path to open in Cursor")):
+    return open_path(path)
+
+@app.post("/api/cursor/apply_patch")
+def cursor_apply_patch(payload: ApplyPatchPayload):
+    return apply_unified_diff(payload.repo_root, payload.patch)
+
+
+
+from utils_patch import fallback_generate_patch, run_tests
+from utils_llm import is_llm_enabled, propose_patch_with_llm
+
+class ProposePatchPayload(BaseModel):
+    repo_root: str
+    instruction: str
+
+class RunTestsPayload(BaseModel):
+    kind: str
+    cwd: str
+
+@app.post("/api/patch/propose")
+def propose_patch(payload: ProposePatchPayload):
+    if is_llm_enabled():
+        patch = propose_patch_with_llm(payload.repo_root, payload.instruction)
+        if patch:
+            return {"ok": True, "patch": patch, "note": "LLM-generated"}
+    return fallback_generate_patch(payload.repo_root, payload.instruction)
+
+@app.post("/api/tests/run")
+def tests_run(payload: RunTestsPayload):
+    return run_tests(payload.kind, payload.cwd)
+
+
+
+from adapters_github import gh_auth_status, create_remote_repo, set_remote_and_push, create_branch, commit_patch, push_branch, open_pr
+
+class CreateRepoPayload(BaseModel):
+    owner: str
+    name: str
+    visibility: str = "private"
+    local_path: str
+
+class PushInitialPayload(BaseModel):
+    owner: str
+    name: str
+    local_path: str
+
+class OpenPrPayload(BaseModel):
+    owner: str
+    name: str
+    title: str
+    body: str = ""
+    base: str = "main"
+    head: str | None = None
+    local_path: str | None = None
+    create_branch_name: str | None = None
+    commit_message: str = "feat: apply patch"
+
+@app.get("/api/github/auth_status")
+def github_auth_status():
+    return gh_auth_status()
+
+@app.post("/api/github/create_repo")
+def github_create_repo(payload: CreateRepoPayload):
+    return create_remote_repo(payload.owner, payload.name, payload.visibility, payload.local_path)
+
+@app.post("/api/github/push_initial")
+def github_push_initial(payload: PushInitialPayload):
+    return set_remote_and_push(payload.local_path, payload.owner, payload.name)
+
+@app.post("/api/github/open_pr")
+def github_open_pr(payload: OpenPrPayload):
+    # Optional: create branch, commit, push
+    if payload.local_path and payload.create_branch_name:
+        create_branch(payload.local_path, payload.create_branch_name)
+        commit_patch(payload.local_path, payload.commit_message)
+        push_branch(payload.local_path, payload.create_branch_name)
+        head = payload.create_branch_name
+    else:
+        head = payload.head
+    return open_pr(payload.owner, payload.name, payload.title, payload.body, payload.base, head, draft=True)
+
+
+
+from utils_macos import deploy_launch_agents
+
+class DeployPayload(BaseModel):
+    repo_root: str
+
+@app.post("/api/macos/deploy")
+def macos_deploy(payload: DeployPayload):
+    return deploy_launch_agents(payload.repo_root)
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True}
+
+
+# Jobs API: SQLite-backed persistence
+from jobs import get_job_store
+
+
+class JobCreate(BaseModel):
+    kind: str
+    payload: dict[str, Any] = {}
+
+
+job_store = get_job_store()
+
+
+@app.post("/api/jobs")
+def create_job(payload: JobCreate):
+    job_id = job_store.create_job(payload.kind, payload.payload)
+    return {"job_id": job_id}
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: int):
+    job = job_store.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="job not found")
+    return job
+
+
+# One-click PR endpoint
+from git_utils import ensure_branch, apply_unified_diff, parse_github_slug, run_pytest_if_present
+from utils_llm import propose_patch_with_llm
+import pathlib
+
+
+class OneClickPrPayload(BaseModel):
+    repo_root: str
+    branch: str
+    instruction: str | None = None
+    diff: str | None = None
+
+
+@app.post("/api/pr/one_click")
+def one_click_pr(payload: OneClickPrPayload):
+    root = str(pathlib.Path(payload.repo_root).expanduser().resolve())
+
+    # Ensure branch
+    br = ensure_branch(root, payload.branch)
+    if not br.get("ok"):
+        raise HTTPException(status_code=400, detail={"stage": "branch", **br})
+
+    # Obtain diff
+    diff_text = payload.diff
+    if not diff_text:
+        # minimal readme-based LLM patch generator expects README.md text
+        readme_path = pathlib.Path(root) / "README.md"
+        readme_text = readme_path.read_text(encoding="utf-8") if readme_path.exists() else ""
+        diff_text = propose_patch_with_llm(readme_text, payload.instruction or "Update README")
+        if not diff_text:
+            raise HTTPException(status_code=400, detail="no diff generated")
+
+    # Apply diff
+    applied = apply_unified_diff(root, diff_text)
+    if not applied.get("ok"):
+        raise HTTPException(status_code=400, detail={"stage": "apply", **applied})
+
+    # Run tests if present; ok if skipped
+    test_result = run_pytest_if_present(root)
+    ok_tests = bool(test_result.get("ok"))
+
+    # Commit, push, PR
+    from adapters_github import commit_patch, push_branch, open_pr
+
+    commit = commit_patch(root, "feat: one-click patch")
+    if not commit.get("ok"):
+        raise HTTPException(status_code=400, detail={"stage": "commit", **commit})
+
+    push = push_branch(root, payload.branch)
+    if not push.get("ok"):
+        raise HTTPException(status_code=400, detail={"stage": "push", **push})
+
+    owner, repo = parse_github_slug(root)
+    if not owner or not repo:
+        raise HTTPException(status_code=400, detail="Unable to parse GitHub origin slug. Set origin remote.")
+
+    pr = open_pr(owner, repo, title="feat: one-click patch", body=payload.instruction or "", base="main", head=payload.branch, draft=True)
+    if not pr.get("ok"):
+        raise HTTPException(status_code=400, detail={"stage": "pr", **pr})
+
+    # gh pr create prints URL on stdout when ok
+    pr_url = pr.get("stdout", "").strip()
+    return {"pr_url": pr_url, "branch": payload.branch, "ok": ok_tests}

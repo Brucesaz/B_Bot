@@ -1,0 +1,23 @@
+- name: github
+  description: Git operations with OAuth.
+  actions: [clone, create_branch, read_file, write_file, open_pr, comment_pr]
+
+- name: cursor
+  description: Bridge to Cursor IDE.
+  actions: [open_file, insert_snippet, apply_diff, run_task]
+
+- name: shell
+  description: Run local commands in sandboxed working dir.
+  actions: [exec]
+
+- name: tests
+  description: Run and parse tests.
+  actions: [pytest, jest, gradle, xcodebuild]
+
+- name: mobile_scaffold
+  description: Bootstrap mobile app modules.
+  actions: [react_native_new, flutter_new]
+
+- name: search
+  description: Search local repo & docs index.
+  actions: [rg, index, vector_query]

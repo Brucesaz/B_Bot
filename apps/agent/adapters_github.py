@@ -1,0 +1,58 @@
+import subprocess, pathlib, os, shlex, tempfile
+
+def _run(cmd, cwd=None):
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    return proc.returncode, proc.stdout, proc.stderr
+
+def ensure_repo_local(local_path: str):
+    p = pathlib.Path(local_path).expanduser().resolve()
+    p.mkdir(parents=True, exist_ok=True)
+    if not (p / ".git").exists():
+        _run(["git", "init", "-b", "main"], cwd=str(p))
+    return str(p)
+
+def gh_auth_status():
+    code, out, err = _run(["gh", "auth", "status"])
+    return {"ok": code == 0, "stdout": out, "stderr": err}
+
+def create_remote_repo(owner: str, name: str, visibility: str = "private", local_path: str | None = None):
+    if local_path:
+        ensure_repo_local(local_path)
+    vis_flag = "--private" if visibility == "private" else "--public"
+    code, out, err = _run(["gh", "repo", "create", f"{owner}/{name}", vis_flag, "--confirm"])
+    return {"ok": code == 0, "stdout": out, "stderr": err}
+
+def set_remote_and_push(local_path: str, owner: str, name: str):
+    p = pathlib.Path(local_path).expanduser().resolve()
+    _run(["git", "add", "-A"], cwd=str(p))
+    _run(["git", "commit", "-m", "chore: initial bridge scaffold"], cwd=str(p))
+    _run(["git", "remote", "remove", "origin"], cwd=str(p))
+    _run(["git", "remote", "add", "origin", f"git@github.com:{owner}/{name}.git"], cwd=str(p))
+    code, out, err = _run(["git", "push", "-u", "origin", "main"], cwd=str(p))
+    return {"ok": code == 0, "stdout": out, "stderr": err}
+
+def create_branch(local_path: str, name: str):
+    p = pathlib.Path(local_path).expanduser().resolve()
+    code, out, err = _run(["git", "checkout", "-b", name], cwd=str(p))
+    return {"ok": code == 0, "stdout": out, "stderr": err}
+
+def commit_patch(local_path: str, message: str = "feat: apply patch"):
+    p = pathlib.Path(local_path).expanduser().resolve()
+    _run(["git", "add", "-A"], cwd=str(p))
+    code, out, err = _run(["git", "commit", "-m", message], cwd=str(p))
+    return {"ok": code == 0, "stdout": out, "stderr": err}
+
+def push_branch(local_path: str, branch: str):
+    p = pathlib.Path(local_path).expanduser().resolve()
+    code, out, err = _run(["git", "push", "-u", "origin", branch], cwd=str(p))
+    return {"ok": code == 0, "stdout": out, "stderr": err}
+
+def open_pr(owner: str, repo: str, title: str, body: str, base: str = "main", head: str | None = None, draft: bool = True):
+    repo_slug = f"{owner}/{repo}"
+    args = ["gh", "pr", "create", "--repo", repo_slug, "--title", title, "--body", body, "--base", base]
+    if head:
+        args += ["--head", head]
+    if draft:
+        args.append("--draft")
+    code, out, err = _run(args)
+    return {"ok": code == 0, "stdout": out, "stderr": err}
