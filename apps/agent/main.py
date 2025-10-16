@@ -397,21 +397,20 @@ def one_click_pr(payload: OneClickPrPayload):
 class MarkReadyPayload(BaseModel):
     owner: str | None = None
     repo: str | None = None
-    pr: str  # number or head
-    label: str = "ready"
-    comment: str | None = None
+    pr_number: int
+    summary: str | None = None
 
 
 @app.post("/api/pr/mark_ready")
 def pr_mark_ready(payload: MarkReadyPayload):
-    from adapters_github import add_label_to_pr, comment_on_pr
+    from adapters_github import add_label, comment
     owner = payload.owner or os.getenv("GITHUB_OWNER") or "brucesaz"
     repo = payload.repo or os.getenv("GITHUB_REPO") or os.path.basename(os.getcwd())
-    res = add_label_to_pr(owner, repo, payload.pr, payload.label)
+    res = add_label(owner, repo, payload.pr_number, "ready")
     if not res.get('ok'):
         raise HTTPException(status_code=400, detail=res)
-    if payload.comment:
-        comment_on_pr(owner, repo, payload.pr, payload.comment)
+    if payload.summary:
+        comment(owner, repo, payload.pr_number, payload.summary)
     return {"ok": True}
 
 

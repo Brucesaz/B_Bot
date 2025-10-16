@@ -83,3 +83,12 @@ def comment_on_pr(owner: str, repo: str, pr: str, body: str):
     args = ["gh", "pr", "comment", pr, "--repo", repo_slug, "-b", body]
     code, out, err = _run(args)
     return {"ok": code == 0, "stdout": out, "stderr": err}
+
+
+# Spec-compliant helper names
+def add_label(owner: str, repo: str, pr_number: int, label: str):
+    return add_label_to_pr(owner, repo, str(pr_number), label)
+
+
+def comment(owner: str, repo: str, pr_number: int, body: str):
+    return comment_on_pr(owner, repo, str(pr_number), body)
