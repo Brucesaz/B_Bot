@@ -123,6 +123,8 @@ def tests_run(payload: RunTestsPayload):
 
 
 from adapters_github import gh_auth_status, create_remote_repo, set_remote_and_push, create_branch, commit_patch, push_branch, open_pr
+from adapters_github import create_draft_release
+from social import render_template, create_github_release_draft
 
 class CreateRepoPayload(BaseModel):
     owner: str
@@ -173,6 +175,7 @@ def github_open_pr(payload: OpenPrPayload):
 
 
 from utils_macos import deploy_launch_agents
+from utils_secrets import set_secret as _set_secret, has_secret as _has_secret, load_env_on_start
 
 class DeployPayload(BaseModel):
     repo_root: str
@@ -232,6 +235,73 @@ def list_jobs(limit: int = 50, kind: str | None = None):
 def tail_run_events(run_id: int, limit: int = 200):
     lim = max(1, min(500, int(limit)))
     return job_store.tail_events(run_id, limit=lim)
+
+
+# Social endpoints
+class SocialPreviewPayload(BaseModel):
+    template: str
+    data: dict[str, Any]
+
+
+@app.post("/api/social/preview")
+def social_preview(payload: SocialPreviewPayload):
+    try:
+        text = render_template(payload.template, payload.data)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail={"error": f"template error: {e}"})
+    return {"text": text}
+
+
+class SocialDraftPayload(BaseModel):
+    platform: str
+    owner: str | None = None
+    repo: str | None = None
+    tag: str | None = None
+    title: str | None = None
+    body: str | None = None
+
+
+@app.post("/api/social/draft")
+def social_draft(payload: SocialDraftPayload):
+    plat = (payload.platform or '').lower()
+    if plat != 'github_release':
+        raise HTTPException(status_code=400, detail={"error": "unsupported platform"})
+
+    owner = payload.owner or os.getenv("GITHUB_OWNER") or "brucesaz"
+    repo = payload.repo or os.getenv("GITHUB_REPO") or os.path.basename(os.getcwd())
+    tag = payload.tag or ("draft-" + os.urandom(4).hex())
+    title = payload.title or tag
+    body = payload.body or ""
+
+    # Log a job for visibility
+    try:
+        job_id = job_store.create_job("social_draft", {"platform": plat, "owner": owner, "repo": repo, "tag": tag})
+        run_id = job_store.create_run(job_id)
+        job_store.append_event(run_id, "info", f"Create draft release {tag}")
+    except Exception:
+        job_id = None
+        run_id = None
+
+    res = create_github_release_draft(owner, repo, tag, title, body)
+    if not res.get('ok'):
+        if run_id:
+            try:
+                job_store.append_event(run_id, "error", "draft failed", {"error": res.get('error')})
+                job_store.finish_run(run_id, "failed")
+                if job_id: job_store.update_job_status(job_id, "failed")
+            except Exception:
+                pass
+        raise HTTPException(status_code=400, detail=res)
+
+    url = res.get('url') or res.get('stdout','').strip()
+    if run_id:
+        try:
+            job_store.append_event(run_id, "info", "draft created", {"url": url})
+            job_store.finish_run(run_id, "succeeded")
+            if job_id: job_store.update_job_status(job_id, "succeeded")
+        except Exception:
+            pass
+    return {"url": url, "id": tag}
 
 
 # One-click PR endpoint
@@ -323,6 +393,28 @@ def one_click_pr(payload: OneClickPrPayload):
     return {"ok": True, "tests_passed": ok_tests, "pr": pr_url, "branch": payload.branch}
 
 
+# Pre-merge mark ready
+class MarkReadyPayload(BaseModel):
+    owner: str | None = None
+    repo: str | None = None
+    pr: str  # number or head
+    label: str = "ready"
+    comment: str | None = None
+
+
+@app.post("/api/pr/mark_ready")
+def pr_mark_ready(payload: MarkReadyPayload):
+    from adapters_github import add_label_to_pr, comment_on_pr
+    owner = payload.owner or os.getenv("GITHUB_OWNER") or "brucesaz"
+    repo = payload.repo or os.getenv("GITHUB_REPO") or os.path.basename(os.getcwd())
+    res = add_label_to_pr(owner, repo, payload.pr, payload.label)
+    if not res.get('ok'):
+        raise HTTPException(status_code=400, detail=res)
+    if payload.comment:
+        comment_on_pr(owner, repo, payload.pr, payload.comment)
+    return {"ok": True}
+
+
 # Scheduler API
 class ScheduleCreate(BaseModel):
     name: str
@@ -365,6 +457,33 @@ def enable_schedule(sched_id: str, payload: ScheduleEnable):
 async def _startup_scheduler():
     import asyncio
     asyncio.create_task(scheduler_loop())
+    # Load secrets on start
+    try:
+        load_env_on_start(["OPENAI_API_KEY", "GITHUB_TOKEN"])  # extend as needed
+    except Exception:
+        pass
+
+
+class SecretSetPayload(BaseModel):
+    key: str
+    value: str
+    store: str | None = "keychain"
+
+
+@app.post("/api/secrets/set")
+def api_secret_set(payload: SecretSetPayload):
+    if not payload.key:
+        raise HTTPException(status_code=400, detail={"error": "key required"})
+    res = _set_secret(payload.key, payload.value, payload.store or "keychain")
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res)
+    return {"ok": True, "backend": res.get("backend")}
+
+
+@app.get("/api/secrets/has/{key}")
+def api_secret_has(key: str):
+    present, backend = _has_secret(key)
+    return {"present": bool(present), "backend": backend}
 
 
 class RevertBranchPayload(BaseModel):

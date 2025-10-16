@@ -48,6 +48,8 @@ export default function Console() {
       <OneClickPR testsOk={!!testsOk} />
       <h2 style={{ marginTop: 24 }}>Scheduler</h2>
       <SchedulerPanel />
+      <h2 style={{ marginTop: 24 }}>Secrets</h2>
+      <SecretsPanel />
       <h2 style={{ marginTop: 24 }}>Logs</h2>
       <LogsPanel kind={jobsFilterKind} status={jobsFilterStatus} />
       <h2 style={{ marginTop: 24 }}>Events</h2>
@@ -58,6 +60,8 @@ export default function Console() {
           </li>
         ))}
       </ul>
+      <h2 style={{ marginTop: 24 }}>Social</h2>
+      <SocialPanel />
     </main>
   )
 }
@@ -129,6 +133,9 @@ function OneClickPR({ testsOk }: { testsOk: boolean }) {
   const [running, setRunning] = useState(false)
   const [showPreview, setShowPreview] = useState(false)
   const [detected, setDetected] = useState<{pytest:boolean;jest:boolean;xcodebuild:boolean}|null>(null)
+  const [checkCI, setCheckCI] = useState(false)
+  const [checkSecurity, setCheckSecurity] = useState(false)
+  const [marking, setMarking] = useState(false)
 
   useEffect(() => {
     (async () => {
@@ -196,6 +203,9 @@ function OneClickPR({ testsOk }: { testsOk: boolean }) {
       {out && (
         <pre style={{ background: '#f6f6f6', padding: 8, whiteSpace: 'pre-wrap' }}>{JSON.stringify(out, null, 2)}</pre>
       )}
+      {out && out.ok && out.pr && (
+        <PreMergeChecklist prUrl={out.pr} testsPassed={!!out.tests_passed} diffText={diff} checkCI={checkCI} setCheckCI={setCheckCI} checkSecurity={checkSecurity} setCheckSecurity={setCheckSecurity} marking={marking} setMarking={setMarking} />
+      )}
       {showPreview && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)' }} onClick={()=>setShowPreview(false)}>
           <div style={{ background: '#fff', padding: 16, borderRadius: 8, maxWidth: 800, margin: '10vh auto', boxShadow: '0 10px 30px rgba(0,0,0,0.2)' }} onClick={e=>e.stopPropagation()}>
@@ -209,6 +219,57 @@ function OneClickPR({ testsOk }: { testsOk: boolean }) {
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+function PreMergeChecklist({ prUrl, testsPassed, diffText, checkCI, setCheckCI, checkSecurity, setCheckSecurity, marking, setMarking }:{ prUrl:string, testsPassed:boolean, diffText:string, checkCI:boolean, setCheckCI:(v:boolean)=>void, checkSecurity:boolean, setCheckSecurity:(v:boolean)=>void, marking:boolean, setMarking:(v:boolean)=>void }) {
+  const diffLines = (diffText || '').split('\n')
+  const changeLines = diffLines.filter(l=> l.startsWith('+') || l.startsWith('-')).length
+  const files = Array.from((diffText.matchAll(/diff --git a\/(.+?) b\//g) || [])).map(m=>m[1])
+  const allow = ['README.md','apps/','infra/','scripts/','packages/']
+  const filesOk = files.length === 0 || files.every(f => allow.some(pref => f.startsWith(pref)))
+  const diffOk = changeLines === 0 || changeLines < 800
+  const ciLink = prUrl.endsWith('/checks') ? prUrl : (prUrl + '/checks')
+  const ready = testsPassed && checkCI && checkSecurity && diffOk && filesOk
+
+  async function markReady() {
+    setMarking(true)
+    try {
+      const prNumMatch = prUrl.match(/\/pull\/(\d+)/)
+      const pr = prNumMatch ? prNumMatch[1] : ''
+      const summary = [
+        `tests: ${testsPassed ? 'pass' : 'fail'}`,
+        `ci: ${checkCI ? 'green' : 'pending'}`,
+        `security: ${checkSecurity ? 'clean' : 'pending'}`,
+        `diffLines: ${changeLines}`,
+        `filesOk: ${filesOk}`
+      ].join(' | ')
+      const r = await fetch('http://localhost:3112/api/pr/mark_ready', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ pr, comment: `Pre-merge checklist: ${summary}` })
+      })
+      const j = await r.json()
+      if (!j.ok) throw new Error('mark ready failed')
+      alert('PR labeled ready')
+    } catch (e:any) {
+      alert('Mark ready error: ' + String(e))
+    } finally {
+      setMarking(false)
+    }
+  }
+
+  return (
+    <div style={{ border: '1px solid #ddd', borderRadius: 8, padding: 12, marginTop: 8 }}>
+      <h3 style={{ marginTop: 0 }}>Pre-merge checklist</h3>
+      <ul style={{ marginTop: 4 }}>
+        <li>Tests: <b style={{ color: testsPassed ? '#16a34a' : '#dc2626' }}>{testsPassed ? 'Passed' : 'Failed'}</b></li>
+        <li>CI: <a href={ciLink} target="_blank" rel="noreferrer">checks</a> <label style={{ marginLeft: 8 }}><input type="checkbox" checked={checkCI} onChange={e=>setCheckCI(e.target.checked)} /> Confirm green</label></li>
+        <li>Diff size: {changeLines} lines {diffOk ? <span style={{ color:'#16a34a' }}>(ok)</span> : <span style={{ color:'#dc2626' }}>(too big)</span>}</li>
+        <li>Files allow-list: {filesOk ? <span style={{ color:'#16a34a' }}>ok</span> : <span style={{ color:'#dc2626' }}>out of scope</span>}</li>
+        <li>Security scan: <label><input type="checkbox" checked={checkSecurity} onChange={e=>setCheckSecurity(e.target.checked)} /> Confirm clean</label></li>
+      </ul>
+      <button disabled={!ready || marking} onClick={markReady} style={{ padding: '8px 12px' }}>{marking ? 'Marking…' : 'Mark Ready'}</button>
     </div>
   )
 }
@@ -434,6 +495,48 @@ function SchedulerPanel() {
   )
 }
 
+function SecretsPanel() {
+  const [key, setKey] = useState('OPENAI_API_KEY')
+  const [value, setValue] = useState('')
+  const [backend, setBackend] = useState<'keychain'|'env'>('keychain')
+  const [status, setStatus] = useState<any>(null)
+
+  async function setSecret() {
+    if (!key || !value) { alert('Key and value required'); return }
+    const r = await fetch('http://localhost:3112/api/secrets/set', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ key, value, store: backend })
+    })
+    const j = await r.json()
+    setStatus(j)
+    setValue('')
+  }
+
+  async function hasSecret() {
+    const r = await fetch('http://localhost:3112/api/secrets/has/' + encodeURIComponent(key))
+    const j = await r.json()
+    setStatus(j)
+  }
+
+  return (
+    <div style={{ display: 'grid', gap: 8, maxWidth: 720 }}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <input value={key} onChange={e=>setKey(e.target.value)} placeholder="KEY" style={{ padding: 8, flex: 1 }} />
+        <select value={backend} onChange={e=>setBackend(e.target.value as any)} style={{ padding: 8 }}>
+          <option value="keychain">keychain</option>
+          <option value="env">env</option>
+        </select>
+      </div>
+      <input value={value} onChange={e=>setValue(e.target.value)} placeholder="value (write-only)" style={{ padding: 8 }} />
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button onClick={setSecret} style={{ padding: '8px 12px' }}>Set</button>
+        <button onClick={hasSecret} style={{ padding: '8px 12px' }}>Check presence</button>
+      </div>
+      {status && <pre style={{ background: '#f6f6f6', padding: 8, whiteSpace: 'pre-wrap' }}>{JSON.stringify(status, null, 2)}</pre>}
+    </div>
+  )
+}
+
 
 function PatchProposer() {
   const [repoRoot, setRepoRoot] = useState('')
@@ -568,7 +671,7 @@ function TestRunner({ onResult }: { onResult?: (ok: boolean)=>void }) {
             title: 'Bridge: initial scaffolding',
             body: 'This PR was opened by the Dev Bridge.
 
-            Contains initial setup files.',
+Contains initial setup files.',
             base: 'main',
             local_path: localPath,
             create_branch_name: 'bridge/initial-pr',
@@ -619,6 +722,71 @@ function DeployPanel() {
         <input value={repoRoot} onChange={e=>setRepoRoot(e.target.value)} placeholder="~/code/B_Bot" style={{ padding: 8 }} />
         <button onClick={deploy} style={{ padding: '8px 12px', width: 200 }}>Deploy on this Mac</button>
         {out && <pre style={{ background: '#f6f6f6', padding: 8, whiteSpace: 'pre-wrap' }}>{JSON.stringify(out, null, 2)}</pre>}
+      </div>
+    </div>
+  )
+}
+
+function SocialPanel() {
+  const [template, setTemplate] = useState('Release notes for week {week}:\n{items}')
+  const [data, setData] = useState('{"week":"2025-42","items":"- PR1 title\n- PR2 title"}')
+  const [preview, setPreview] = useState('')
+  const [owner, setOwner] = useState('')
+  const [repo, setRepo] = useState('')
+  const [tag, setTag] = useState('draft-' + Math.random().toString(16).slice(2,6))
+  const [title, setTitle] = useState('Weekly release')
+  const [draftRes, setDraftRes] = useState<any>(null)
+
+  function loadPreset(p: string) {
+    if (p === 'weekly') {
+      setTemplate('Release notes for week {week}:\n{items}')
+      setData('{"week":"2025-42","items":"- PR1 title\n- PR2 title"}')
+      setTitle('Weekly release')
+    }
+  }
+
+  async function render() {
+    let json: any = {}
+    try { json = JSON.parse(data) } catch { alert('Invalid JSON'); return }
+    const r = await fetch('http://localhost:3112/api/social/preview', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ template, data: json })
+    })
+    const j = await r.json()
+    setPreview(j.text || '')
+  }
+
+  async function draftRelease() {
+    const r = await fetch('http://localhost:3112/api/social/draft', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ platform: 'github_release', owner: owner || undefined, repo: repo || undefined, tag, title, body: preview || template })
+    })
+    const j = await r.json()
+    setDraftRes(j)
+  }
+
+  return (
+    <div style={{ display: 'grid', gap: 8, maxWidth: 720 }}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <select onChange={e=>loadPreset(e.target.value)} defaultValue="">
+          <option value="" disabled>Preset…</option>
+          <option value="weekly">Weekly changelog (PR titles)</option>
+        </select>
+        <button onClick={render} style={{ padding: '8px 12px' }}>Render</button>
+      </div>
+      <textarea value={template} onChange={e=>setTemplate(e.target.value)} rows={4} style={{ padding: 8 }} />
+      <textarea value={data} onChange={e=>setData(e.target.value)} rows={4} style={{ padding: 8, fontFamily: 'ui-monospace' }} />
+      {preview && <pre style={{ background: '#f6f6f6', padding: 8, whiteSpace: 'pre-wrap' }}>{preview}</pre>}
+      <div style={{ display: 'grid', gap: 6, marginTop: 8 }}>
+        <h3 style={{ margin: 0 }}>Create GitHub Release (draft)</h3>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <input value={owner} onChange={e=>setOwner(e.target.value)} placeholder="owner (optional)" style={{ padding: 8 }} />
+          <input value={repo} onChange={e=>setRepo(e.target.value)} placeholder="repo (optional)" style={{ padding: 8 }} />
+          <input value={tag} onChange={e=>setTag(e.target.value)} placeholder="tag" style={{ padding: 8 }} />
+          <input value={title} onChange={e=>setTitle(e.target.value)} placeholder="title" style={{ padding: 8, flex: 1 }} />
+        </div>
+        <button onClick={draftRelease} style={{ padding: '8px 12px', width: 200 }}>Create draft release</button>
+        {draftRes && <pre style={{ background: '#f6f6f6', padding: 8, whiteSpace: 'pre-wrap' }}>{JSON.stringify(draftRes, null, 2)}</pre>}
       </div>
     </div>
   )

@@ -56,3 +56,30 @@ def open_pr(owner: str, repo: str, title: str, body: str, base: str = "main", he
         args.append("--draft")
     code, out, err = _run(args)
     return {"ok": code == 0, "stdout": out, "stderr": err}
+
+
+def create_draft_release(owner: str, repo: str, tag: str, title: str, notes: str):
+    repo_slug = f"{owner}/{repo}"
+    args = [
+        "gh", "release", "create", tag,
+        "--repo", repo_slug,
+        "--draft",
+        "--title", title,
+        "--notes", notes or ""
+    ]
+    code, out, err = _run(args)
+    return {"ok": code == 0, "stdout": out, "stderr": err}
+
+
+def add_label_to_pr(owner: str, repo: str, pr: str, label: str):
+    repo_slug = f"{owner}/{repo}"
+    args = ["gh", "pr", "edit", pr, "--repo", repo_slug, "--add-label", label]
+    code, out, err = _run(args)
+    return {"ok": code == 0, "stdout": out, "stderr": err}
+
+
+def comment_on_pr(owner: str, repo: str, pr: str, body: str):
+    repo_slug = f"{owner}/{repo}"
+    args = ["gh", "pr", "comment", pr, "--repo", repo_slug, "-b", body]
+    code, out, err = _run(args)
+    return {"ok": code == 0, "stdout": out, "stderr": err}
