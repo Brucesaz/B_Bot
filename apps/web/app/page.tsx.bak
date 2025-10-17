@@ -671,7 +671,7 @@ function TestRunner({ onResult }: { onResult?: (ok: boolean)=>void }) {
             title: 'Bridge: initial scaffolding',
             body: 'This PR was opened by the Dev Bridge.
 
-            Contains initial setup files.',
+Contains initial setup files.',
             base: 'main',
             local_path: localPath,
             create_branch_name: 'bridge/initial-pr',
@@ -728,52 +728,66 @@ function DeployPanel() {
 }
 
 function SocialPanel() {
-  const [platform, setPlatform] = useState('github_release')
-  const [template, setTemplate] = useState('Weekly changelog: {summary}')
-  const [data, setData] = useState('{"summary":"- Added scheduler\n- One-click PR"}')
+  const [template, setTemplate] = useState('Release notes for week {week}:\n{items}')
+  const [data, setData] = useState('{"week":"2025-42","items":"- PR1 title\n- PR2 title"}')
   const [preview, setPreview] = useState('')
-  const [draft, setDraft] = useState<any>(null)
-  const [prChecklist, setPrChecklist] = useState<{tests:boolean;ci:boolean;diffOk:boolean;filesOk:boolean;security:boolean;pr?:string}|null>(null)
+  const [owner, setOwner] = useState('')
+  const [repo, setRepo] = useState('')
+  const [tag, setTag] = useState('draft-' + Math.random().toString(16).slice(2,6))
+  const [title, setTitle] = useState('Weekly release')
+  const [draftRes, setDraftRes] = useState<any>(null)
 
-  async function doPreview() {
+  function loadPreset(p: string) {
+    if (p === 'weekly') {
+      setTemplate('Release notes for week {week}:\n{items}')
+      setData('{"week":"2025-42","items":"- PR1 title\n- PR2 title"}')
+      setTitle('Weekly release')
+    }
+  }
+
+  async function render() {
     let json: any = {}
-    try { json = JSON.parse(data) } catch { alert('Invalid JSON for template data'); return }
+    try { json = JSON.parse(data) } catch { alert('Invalid JSON'); return }
     const r = await fetch('http://localhost:3112/api/social/preview', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ platform, template, data: json })
+      body: JSON.stringify({ template, data: json })
     })
     const j = await r.json()
     setPreview(j.text || '')
   }
 
-  async function createDraft() {
+  async function draftRelease() {
     const r = await fetch('http://localhost:3112/api/social/draft', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ platform, text: preview || template })
+      body: JSON.stringify({ platform: 'github_release', owner: owner || undefined, repo: repo || undefined, tag, title, body: preview || template })
     })
     const j = await r.json()
-    setDraft(j)
+    setDraftRes(j)
   }
 
   return (
     <div style={{ display: 'grid', gap: 8, maxWidth: 720 }}>
-      <div style={{ display: 'flex', gap: 8 }}>
-        <select value={platform} onChange={e=>setPlatform(e.target.value)} style={{ padding: 8 }}>
-          <option value="github_release">GitHub Release (draft)</option>
-          <option value="linkedin">LinkedIn</option>
-          <option value="x">X (Twitter)</option>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <select onChange={e=>loadPreset(e.target.value)} defaultValue="">
+          <option value="" disabled>Preset…</option>
+          <option value="weekly">Weekly changelog (PR titles)</option>
         </select>
-        <button onClick={doPreview} style={{ padding: '8px 12px' }}>Preview</button>
-        <button onClick={createDraft} disabled={!preview} style={{ padding: '8px 12px' }}>Create draft</button>
+        <button onClick={render} style={{ padding: '8px 12px' }}>Render</button>
       </div>
-      <textarea value={template} onChange={e=>setTemplate(e.target.value)} rows={3} style={{ padding: 8 }} />
+      <textarea value={template} onChange={e=>setTemplate(e.target.value)} rows={4} style={{ padding: 8 }} />
       <textarea value={data} onChange={e=>setData(e.target.value)} rows={4} style={{ padding: 8, fontFamily: 'ui-monospace' }} />
-      {preview && (
-        <pre style={{ background: '#f6f6f6', padding: 8, whiteSpace: 'pre-wrap' }}>{preview}</pre>
-      )}
-      {draft && (
-        <pre style={{ background: '#f6f6f6', padding: 8, whiteSpace: 'pre-wrap' }}>{JSON.stringify(draft, null, 2)}</pre>
-      )}
+      {preview && <pre style={{ background: '#f6f6f6', padding: 8, whiteSpace: 'pre-wrap' }}>{preview}</pre>}
+      <div style={{ display: 'grid', gap: 6, marginTop: 8 }}>
+        <h3 style={{ margin: 0 }}>Create GitHub Release (draft)</h3>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <input value={owner} onChange={e=>setOwner(e.target.value)} placeholder="owner (optional)" style={{ padding: 8 }} />
+          <input value={repo} onChange={e=>setRepo(e.target.value)} placeholder="repo (optional)" style={{ padding: 8 }} />
+          <input value={tag} onChange={e=>setTag(e.target.value)} placeholder="tag" style={{ padding: 8 }} />
+          <input value={title} onChange={e=>setTitle(e.target.value)} placeholder="title" style={{ padding: 8, flex: 1 }} />
+        </div>
+        <button onClick={draftRelease} style={{ padding: '8px 12px', width: 200 }}>Create draft release</button>
+        {draftRes && <pre style={{ background: '#f6f6f6', padding: 8, whiteSpace: 'pre-wrap' }}>{JSON.stringify(draftRes, null, 2)}</pre>}
+      </div>
     </div>
   )
 }

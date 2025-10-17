@@ -72,7 +72,8 @@ from typing import Optional
 from adapters_cursor import open_path, apply_unified_diff
 
 class ApplyPatchPayload(BaseModel):
-    repo_root: str
+    repo_root: str | None = None
+    repo_name: str | None = None
     patch: str
 
 @app.post("/api/cursor/open")
@@ -81,7 +82,43 @@ def cursor_open(path: str = Query(..., description="File or folder path to open 
 
 @app.post("/api/cursor/apply_patch")
 def cursor_apply_patch(payload: ApplyPatchPayload):
-    return apply_unified_diff(payload.repo_root, payload.patch)
+    if payload.repo_name:
+        info = repo_registry.get_repo(payload.repo_name)
+        if not info:
+            raise HTTPException(status_code=400, detail={"error": "unknown repo_name"})
+        root = info["path"]
+    else:
+        root = payload.repo_root
+    return apply_unified_diff(root, payload.patch)
+
+
+# Repos registry endpoints
+class RepoUpsertPayload(BaseModel):
+    name: str
+    path: str
+    owner: str | None = None
+    repo: str | None = None
+    default_branch: str | None = None
+    allow_list: list[str] | None = None
+
+
+@app.post("/api/repos")
+def api_repos_upsert(payload: RepoUpsertPayload):
+    repo_registry.upsert_repo(payload.name, payload.path, payload.owner, payload.repo, payload.default_branch, payload.allow_list)
+    return {"ok": True}
+
+
+@app.get("/api/repos")
+def api_repos_list():
+    return repo_registry.list_repos()
+
+
+@app.get("/api/repos/{name}")
+def api_repos_get(name: str):
+    r = repo_registry.get_repo(name)
+    if not r:
+        raise HTTPException(status_code=404, detail="not found")
+    return r
 
 
 
@@ -94,7 +131,8 @@ class ProposePatchPayload(BaseModel):
 
 class RunTestsPayload(BaseModel):
     kind: str
-    cwd: str
+    cwd: str | None = None
+    repo_name: str | None = None
 
 @app.post("/api/patch/propose")
 def propose_patch(payload: ProposePatchPayload):
@@ -106,7 +144,13 @@ def propose_patch(payload: ProposePatchPayload):
 
 @app.post("/api/tests/run")
 def tests_run(payload: RunTestsPayload):
-    res = run_tests(payload.kind, payload.cwd)
+    cwd = payload.cwd
+    if payload.repo_name and not cwd:
+        info = repo_registry.get_repo(payload.repo_name)
+        if not info:
+            raise HTTPException(status_code=400, detail={"error": "unknown repo_name"})
+        cwd = info["path"]
+    res = run_tests(payload.kind, cwd or "")
     try:
         # opportunistically log a job entry for visibility
         job_id = job_store.create_job("tests.run", {"kind": payload.kind, "cwd": payload.cwd})
@@ -176,6 +220,8 @@ def github_open_pr(payload: OpenPrPayload):
 
 from utils_macos import deploy_launch_agents
 from utils_secrets import set_secret as _set_secret, has_secret as _has_secret, load_env_on_start
+from repos import get_repo_registry
+from notify import notify_slack
 
 class DeployPayload(BaseModel):
     repo_root: str
@@ -201,6 +247,7 @@ class JobCreate(BaseModel):
 
 
 job_store = get_job_store()
+repo_registry = get_repo_registry()
 
 
 @app.post("/api/jobs")
@@ -312,7 +359,8 @@ import os
 
 
 class OneClickPrPayload(BaseModel):
-    repo_root: str
+    repo_root: str | None = None
+    repo_name: str | None = None
     branch: str
     instruction: str | None = None
     diff: str | None = None
@@ -320,7 +368,17 @@ class OneClickPrPayload(BaseModel):
 
 @app.post("/api/pr/one_click")
 def one_click_pr(payload: OneClickPrPayload):
-    root = str(pathlib.Path(payload.repo_root).expanduser().resolve())
+    if payload.repo_name:
+        info = repo_registry.get_repo(payload.repo_name)
+        if not info:
+            raise HTTPException(status_code=400, detail={"error": "unknown repo_name"})
+        root = str(pathlib.Path(info["path"]).expanduser().resolve())
+        env_owner = info.get("owner") or os.getenv("GITHUB_OWNER")
+        env_repo = info.get("repo") or os.getenv("GITHUB_REPO")
+    else:
+        root = str(pathlib.Path(payload.repo_root or "").expanduser().resolve())
+        env_owner = os.getenv("GITHUB_OWNER")
+        env_repo = os.getenv("GITHUB_REPO")
 
     # Ensure branch
     br = ensure_branch(root, payload.branch)
@@ -369,8 +427,8 @@ def one_click_pr(payload: OneClickPrPayload):
     if not push.get("ok"):
         raise HTTPException(status_code=400, detail={"stage": "push", **push})
 
-    owner = os.getenv("GITHUB_OWNER") or (parse_github_slug(root)[0] or "brucesaz")
-    repo = os.getenv("GITHUB_REPO") or (parse_github_slug(root)[1] or os.path.basename(root))
+    owner = env_owner or (parse_github_slug(root)[0] or "brucesaz")
+    repo = env_repo or (parse_github_slug(root)[1] or os.path.basename(root))
 
     pr = open_pr(owner, repo, title="feat: one-click patch", body=payload.instruction or "", base="main", head=payload.branch, draft=True)
     if not pr.get("ok"):
