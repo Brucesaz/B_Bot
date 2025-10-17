@@ -410,7 +410,8 @@ def one_click_pr(payload: OneClickPrPayload):
     # Apply diff
     applied = apply_unified_diff(root, diff_text)
     if not applied.get("ok"):
-        raise HTTPException(status_code=400, detail={"stage": "apply", **applied})
+        # Avoid leaking raw stderr; provide stage and generic message
+        raise HTTPException(status_code=400, detail={"stage": "apply", "error": applied.get("error") or "apply failed"})
 
     # Run best-effort tests (pytest or npm); do not fail request on missing runners
     test_summary = run_best_effort_tests(root)
@@ -421,18 +422,18 @@ def one_click_pr(payload: OneClickPrPayload):
 
     commit = commit_all(root, "feat: one-click patch")
     if not commit.get("ok"):
-        raise HTTPException(status_code=400, detail={"stage": "commit", **commit})
+        raise HTTPException(status_code=400, detail={"stage": "commit", "error": "commit failed"})
 
     push = push_branch(root, payload.branch)
     if not push.get("ok"):
-        raise HTTPException(status_code=400, detail={"stage": "push", **push})
+        raise HTTPException(status_code=400, detail={"stage": "push", "error": "push failed"})
 
     owner = env_owner or (parse_github_slug(root)[0] or "brucesaz")
     repo = env_repo or (parse_github_slug(root)[1] or os.path.basename(root))
 
     pr = open_pr(owner, repo, title="feat: one-click patch", body=payload.instruction or "", base="main", head=payload.branch, draft=True)
     if not pr.get("ok"):
-        raise HTTPException(status_code=400, detail={"stage": "pr", **pr})
+        raise HTTPException(status_code=400, detail={"stage": "pr", "error": "pr create failed"})
 
     # gh pr create prints URL on stdout when ok
     pr_url = pr.get("stdout", "").strip()

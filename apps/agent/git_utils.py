@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 from typing import Tuple, Dict, Any
+import re as _re
 
 
 def _run(cmd: list[str], cwd: str) -> Tuple[int, str, str]:
@@ -12,8 +13,31 @@ def _run(cmd: list[str], cwd: str) -> Tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def ensure_branch(repo_root: str, branch: str) -> dict:
+def _validate_repo_root(repo_root: str) -> str:
     root = str(pathlib.Path(repo_root).expanduser().resolve())
+    if not os.path.isdir(root):
+        raise ValueError("invalid repo path")
+    if not os.path.isdir(os.path.join(root, ".git")):
+        raise ValueError("not a git repo")
+    return root
+
+
+_SAFE_REF = _re.compile(r"^(?!-)[A-Za-z0-9._\-/]{1,120}$")
+
+
+def _validate_branch(name: str) -> None:
+    if not _SAFE_REF.match(name or ""):
+        raise ValueError("invalid branch name")
+    if any(x in name for x in ["..", " ", ":", "~", "^", "?", "*", "[", "]"]):
+        raise ValueError("invalid branch name")
+
+
+def ensure_branch(repo_root: str, branch: str) -> dict:
+    try:
+        _validate_branch(branch)
+        root = _validate_repo_root(repo_root)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
     # Does branch exist locally?
     code, out, err = _run(["git", "rev-parse", "--verify", f"refs/heads/{branch}"], cwd=root)
     if code == 0:
@@ -25,7 +49,10 @@ def ensure_branch(repo_root: str, branch: str) -> dict:
 
 
 def apply_unified_diff(repo_root: str, diff_text: str) -> dict:
-    root = str(pathlib.Path(repo_root).expanduser().resolve())
+    try:
+        root = _validate_repo_root(repo_root)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
     with tempfile.NamedTemporaryFile("w", delete=False, suffix=".patch") as tf:
         tf.write(diff_text)
         patch_path = tf.name

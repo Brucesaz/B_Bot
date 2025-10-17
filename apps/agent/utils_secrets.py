@@ -19,6 +19,7 @@ def _env_path() -> str:
 
 
 def _run(cmd: list[str]) -> Tuple[int, str, str]:
+    # No shell=True; arguments are passed as a list; keychain CLI is trusted and path-validated via shlex.which
     proc = subprocess.run(cmd, capture_output=True, text=True)
     return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
 

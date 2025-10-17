@@ -7,6 +7,7 @@ from string import Formatter
 from typing import Any, Dict, Tuple
 
 from utils_secrets import get_secret
+import re as _re
 
 
 class SafeDict(dict):
@@ -29,15 +30,25 @@ def _run(cmd: list[str]) -> Tuple[int, str, str]:
 
 
 def create_github_release_draft(owner: str, repo: str, tag: str, title: str, body: str) -> Dict[str, Any]:
+    safe = _re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
+    if not safe.match(owner or "") or not safe.match(repo or ""):
+        return {"ok": False, "error": "invalid owner/repo"}
+    if not _re.compile(r"^[A-Za-z0-9_.\-]{1,120}$").match(tag or ""):
+        return {"ok": False, "error": "invalid tag"}
     repo_slug = f"{owner}/{repo}"
     # Prefer gh CLI if available
     if _gh_available():
+        # write body to a temp file to avoid shell/special handling
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", delete=False) as tf:
+            tf.write(body or "")
+            notes_file = tf.name
         args = [
             "gh", "release", "create", tag,
             "--repo", repo_slug,
             "--draft",
             "--title", title or tag,
-            "--notes", body or ""
+            "--notes-file", notes_file
         ]
         code, out, err = _run(args)
         if code == 0:
